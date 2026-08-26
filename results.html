@@ -177,7 +177,6 @@
   .ms-table tbody tr:hover { background: rgba(232,117,26,0.03); }
   .ms-table tbody td { padding: 10px 14px; color: var(--text); }
   .ms-table tbody td:nth-child(2), .ms-table tbody td:nth-child(3) { text-align: center; font-weight: 600; }
-  .ms-table tbody td:nth-child(4) { text-align: center; }
   .ms-table tfoot tr { background: linear-gradient(to right, var(--navy), #0d2a5e); }
   .ms-table tfoot td { padding: 12px 14px; color: white; font-weight: 700; font-size: 0.9rem; }
   .ms-table tfoot td:nth-child(2) { text-align: center; }
@@ -203,7 +202,8 @@
   .ms-sum-label { font-size: 10px; color: var(--light); text-transform: uppercase; letter-spacing: 1px; margin-top: 4px; }
 
   /* Extra Grades Row */
-  .ms-extras { padding: 16px 32px; display: flex; gap: 32px; flex-wrap: wrap; border-top: 1px solid var(--border); }
+  .ms-extras-title { padding: 14px 32px 0; font-family: 'Playfair Display', serif; font-size: 0.9rem; font-weight: 700; color: var(--gold); border-top: 1px solid var(--border); letter-spacing: 0.3px; }
+  .ms-extras { padding: 10px 32px 16px; display: flex; gap: 32px; flex-wrap: wrap; }
   .ms-extra { display: flex; align-items: center; gap: 8px; font-size: 0.875rem; }
   .ms-extra-label { color: var(--mid); font-weight: 500; }
   .ms-extra-val { font-weight: 700; color: var(--navy); }
@@ -500,15 +500,54 @@ function renderMarksheet(student, resultSet) {
   const fixedCols = ['roll number','roll no','name','student name','father\'s name','father name',
                      'mother\'s name','mother name','class','section','drawing','writing',
                      'total','total marks','%','percentage','attendance','remark','remarks','rank'];
-  const headers = Object.keys(student);
 
-  const subjectCols = headers.filter(h => !fixedCols.includes(h.toLowerCase().trim()));
+  // Use the admin-configured subject order/sections when available. This fixes the
+  // subject sequence changing on every refresh (object key order isn't guaranteed
+  // to persist), and splits "Marks" subjects (out of 100, counted in %) from
+  // "Grading" subjects (grade only, not counted in the final percentage).
+  let subjectCols, gradingCols;
+  if (Array.isArray(resultSet.subjectOrder) && resultSet.subjectOrder.length) {
+    const sorted = resultSet.subjectOrder.slice().sort((a,b) => (a.order||0) - (b.order||0));
+    // Match each configured subject name to the actual key on this student row
+    // (case/whitespace tolerant, in case Excel header casing shifts slightly).
+    const matchKey = (name) => {
+      if (student.hasOwnProperty(name)) return name;
+      const norm = String(name).toLowerCase().trim();
+      return Object.keys(student).find(k => k.toLowerCase().trim() === norm) || name;
+    };
+    subjectCols = sorted.filter(s => s.section !== 'grading').map(s => matchKey(s.name));
+    gradingCols = sorted.filter(s => s.section === 'grading').map(s => matchKey(s.name));
+  } else {
+    // Fallback for older result sets uploaded before subject ordering existed.
+    const headers = Object.keys(student);
+    subjectCols = headers.filter(h => !fixedCols.includes(h.toLowerCase().trim()));
+    gradingCols = [];
+  }
+
+  // Drop subjects that carry no real data anywhere in the class — a blank
+  // header name (stray Excel artifact like "__EMPTY") or every student's
+  // value for it being blank/NA — so the public marksheet matches what the
+  // admin's whole-class print shows when "skip empty subjects" is chosen.
+  function isEmptySubject(colName) {
+    const normName = String(colName).trim();
+    if (!normName || /^_+\s*empty/i.test(normName) || /^unnamed/i.test(normName)) return true;
+    const rows = resultSet.parsedData || [];
+    return rows.every(r => {
+      const v = r[colName];
+      if (v === undefined || v === null) return true;
+      const s = String(v).trim();
+      return s === '' || s.toLowerCase() === 'na' || s.toLowerCase() === 'n/a';
+    });
+  }
+  subjectCols = subjectCols.filter(sub => !isEmptySubject(sub));
+  gradingCols = gradingCols.filter(sub => !isEmptySubject(sub));
+
   const allMarks    = subjectCols.map(sub => {
     const val = student[sub];
     return isNaN(val) ? null : Number(val);
   }).filter(v => v !== null);
 
-  // Auto-calculate highest in class
+  // Auto-calculate highest in class (marks-section subjects only)
   const highestInClass = {};
   subjectCols.forEach(sub => {
     const max = Math.max(...resultSet.parsedData
@@ -550,6 +589,13 @@ function renderMarksheet(student, resultSet) {
     const map = {'A+':'aplus','A':'a','B':'b','C':'c','D':'d','F':'f'};
     return 'grade-badge grade-'+(map[g]||'b');
   }
+  // Grading-section subjects can hold either a raw letter grade (e.g. "A+")
+  // or a numeric mark that we convert to a grade for display.
+  function gradingDisplay(val) {
+    if (val === undefined || val === null || val === '') return null;
+    const n = Number(val);
+    return (val !== '' && !isNaN(n)) ? getGrade(n) : String(val).toUpperCase();
+  }
   function markDisplay(val) {
     if(val === 'AB' || val === 'ab') return `<span class="mark-ab">AB</span>`;
     if(val === 'NA' || val === 'na' || val === '') return `<span class="mark-na">NA</span>`;
@@ -564,16 +610,15 @@ function renderMarksheet(student, resultSet) {
     if(n >= 75) return 'var(--green)'; if(n >= 50) return 'var(--accent)'; return 'var(--red)';
   }
 
-  // Subjects table rows
+  // Subjects table rows — Marks section only shows Subject / Obtained / Highest,
+  // no grade column (grades live in the Grading Section below).
   const subjectRows = subjectCols.map(sub => {
     const val     = student[sub];
     const highest = highestInClass[sub];
-    const grade   = isNaN(Number(val)) ? '' : getGrade(Number(val));
     return `<tr>
       <td style="font-weight:600">${sub}</td>
       <td>${markDisplay(val)}</td>
       <td style="color:var(--mid)">${highest}</td>
-      <td>${grade ? `<span class="${gradeClass(grade)}">${grade}</span>` : ''}</td>
     </tr>`;
   }).join('');
 
@@ -617,10 +662,9 @@ function renderMarksheet(student, resultSet) {
       <table class="ms-table">
         <thead>
           <tr>
-            <th style="width:35%">Subject</th>
+            <th style="width:45%">Subject</th>
             <th>Obtained Marks</th>
             <th>Highest in Class</th>
-            <th>Grade</th>
           </tr>
         </thead>
         <tbody>${subjectRows}</tbody>
@@ -628,7 +672,7 @@ function renderMarksheet(student, resultSet) {
           <tr>
             <td>TOTAL MARKS</td>
             <td>${total || allMarks.reduce((a,b)=>a+b,0)}</td>
-            <td colspan="2" style="font-size:0.8rem;opacity:0.75">Out of ${maxMarks}</td>
+            <td style="font-size:0.8rem;opacity:0.75">Out of ${maxMarks}</td>
           </tr>
         </tfoot>
       </table>
@@ -654,11 +698,20 @@ function renderMarksheet(student, resultSet) {
       </div>
     </div>
 
-    <!-- Drawing, Writing -->
-    <div class="ms-extras">
-      ${drawing ? `<div class="ms-extra"><span class="ms-extra-label">Drawing :</span><span class="ms-extra-val ${gradeClass(drawing)}">&nbsp;${drawing}&nbsp;</span></div>` : ''}
-      ${writing ? `<div class="ms-extra"><span class="ms-extra-label">Writing :</span><span class="ms-extra-val ${gradeClass(writing)}">&nbsp;${writing}&nbsp;</span></div>` : ''}
-    </div>
+    <!-- Grading Section (Drawing, Writing, and any admin-configured grade-only subjects) -->
+    ${(() => {
+      const gradingItems = [
+        drawing ? `<div class="ms-extra"><span class="ms-extra-label">Drawing :</span><span class="ms-extra-val ${gradeClass(drawing)}">&nbsp;${drawing}&nbsp;</span></div>` : '',
+        writing ? `<div class="ms-extra"><span class="ms-extra-label">Writing :</span><span class="ms-extra-val ${gradeClass(writing)}">&nbsp;${writing}&nbsp;</span></div>` : '',
+        ...gradingCols.map(sub => {
+          const g = gradingDisplay(student[sub]);
+          return g ? `<div class="ms-extra"><span class="ms-extra-label">${sub} :</span><span class="ms-extra-val ${gradeClass(g)}">&nbsp;${g}&nbsp;</span></div>` : '';
+        })
+      ].filter(Boolean).join('');
+      return gradingItems
+        ? `<div class="ms-extras-title">🏅 Grading Section</div><div class="ms-extras">${gradingItems}</div>`
+        : '';
+    })()}
 
     <!-- Remark -->
     ${remark ? `<div class="ms-remark"><span class="ms-remark-label">Remarks :</span><span class="ms-remark-text">${remark}</span></div>` : ''}
