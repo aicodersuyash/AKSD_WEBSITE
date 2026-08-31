@@ -389,7 +389,9 @@ let currentTermIdx = 0;
 async function loadAvailableTerms() {
   try {
     const snap = await getDocs(collection(db, 'results'));
-    availableTerms = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    availableTerms = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(r => r.published !== false); // hide unpublished result sets; default true for older docs
     updateTermsPills();
   } catch(e) {
     console.warn('Could not load results:', e.message);
@@ -744,25 +746,27 @@ function parseCSV(text) {
 async function init() {
   try {
     const snap = await getDocs(collection(db, 'results'));
-    availableTerms = snap.docs.map(d => {
-      const data = { id: d.id, ...d.data() };
-      // Parse CSV/base64 data if present
-      if(data.fileData && data.fileData.startsWith('data:text/csv') || (data.fileData && data.fileName && data.fileName.endsWith('.csv'))) {
-        try {
-          const base64 = data.fileData.split(',')[1];
-          const text   = atob(base64);
-          data.parsedData = parseCSV(text);
-        } catch(e) { data.parsedData = []; }
-      } else if(data.fileData) {
-        // Try parsing as plain base64 CSV
-        try {
-          const base64 = data.fileData.includes(',') ? data.fileData.split(',')[1] : data.fileData;
-          const text   = atob(base64);
-          data.parsedData = parseCSV(text);
-        } catch(e) { data.parsedData = []; }
-      }
-      return data;
-    });
+    availableTerms = snap.docs
+      .map(d => {
+        const data = { id: d.id, ...d.data() };
+        // Parse CSV/base64 data if present
+        if(data.fileData && data.fileData.startsWith('data:text/csv') || (data.fileData && data.fileName && data.fileName.endsWith('.csv'))) {
+          try {
+            const base64 = data.fileData.split(',')[1];
+            const text   = atob(base64);
+            data.parsedData = parseCSV(text);
+          } catch(e) { data.parsedData = []; }
+        } else if(data.fileData) {
+          // Try parsing as plain base64 CSV
+          try {
+            const base64 = data.fileData.includes(',') ? data.fileData.split(',')[1] : data.fileData;
+            const text   = atob(base64);
+            data.parsedData = parseCSV(text);
+          } catch(e) { data.parsedData = []; }
+        }
+        return data;
+      })
+      .filter(data => data.published !== false); // hide unpublished result sets; default true for older docs
     updateTermsPills();
   } catch(e) {
     console.warn('Firebase error:', e.message);
